@@ -3,14 +3,14 @@ import { State } from "../store/types";
 import { dateKey } from "./date";
 import { allTasks, daysTo, money, nextOcc, ntitle, repeatsOn, repOf, taskOf } from "./logic";
 
-type Planned = { at: Date; title: string; body: string; ring?: boolean; exact?: boolean; loud?: boolean }; // loud: the alarm tone on the alarm channel; the rest chime // ring: the app rings this one itself while it is open
+export type Planned = { at: Date; title: string; body: string; ring?: boolean; exact?: boolean; loud?: boolean }; // loud: the alarm tone on the alarm channel; the rest chime // ring: the app rings this one itself while it is open
 type Weekly = { weekday: number; hour: number; minute: number; title: string; body: string; ring?: boolean };
 type Daily = { hour: number; minute: number; title: string; body: string; ring?: boolean };
 const at9 = (k: string, back = 0) => { const d = new Date(k + "T09:00:00"); d.setDate(d.getDate() - back); return d; }; // morning reminders go out at 09:00
 
-/** What should be scheduled for this state. */
-export function plan(s: State, now = new Date()): { once: Planned[]; weekly: Weekly[]; daily: Daily[] } {
-  const once: Planned[] = [], weekly: Weekly[] = [], daily: Daily[] = [], horizon = +now + 60 * 864e5, on = (k: keyof NonNullable<State["notif"]>) => s.notif?.[k] !== false;
+/** What should be scheduled for this state. days: how far ahead; all: keep every one-time reminder instead of what fits on the phone. */
+export function plan(s: State, now = new Date(), opt: { days?: number; all?: boolean } = {}): { once: Planned[]; weekly: Weekly[]; daily: Daily[] } {
+  const once: Planned[] = [], weekly: Weekly[] = [], daily: Daily[] = [], horizon = +now + (opt.days ?? 60) * 864e5, on = (k: keyof NonNullable<State["notif"]>) => s.notif?.[k] !== false;
   const soon = (t: Date) => t > now && +t < horizon;
   s.alarms.filter((a) => a.on).forEach((a) => {
     const [h, m] = a.t.split(":").map(Number), title = a.label || "Alarm";
@@ -71,5 +71,12 @@ export function plan(s: State, now = new Date()): { once: Planned[]; weekly: Wee
   }
   if (on("notes")) s.notes.filter((n) => n.st === "on" && n.rem).forEach((n) => { if (soon(at9(n.rem))) once.push({ at: at9(n.rem), title: ntitle(n), body: "Note reminder" }); });
   once.sort((a, b) => +a.at - +b.at);
-  return { once: once.slice(0, Math.max(0, 60 - weekly.length - daily.length)), weekly, daily }; // iOS keeps at most 64 pending notifications
+  return { once: opt.all ? once : once.slice(0, Math.max(0, 60 - weekly.length - daily.length)), weekly, daily }; // iOS keeps at most 64 pending notifications
+}
+
+/** Reminders the phone cannot hold itself (past its limit of 60, or further ahead than 60 days), for the server to send as push
+ * notifications in case the app is not opened before then. Up to 120 days and 500 reminders. */
+export function serverPlan(s: State, now = new Date()): Planned[] {
+  const id = (o: Planned) => +o.at + "|" + o.title + "|" + o.body, here = new Set(plan(s, now).once.map(id));
+  return plan(s, now, { days: 120, all: true }).once.filter((o) => !here.has(id(o))).slice(0, 500);
 }

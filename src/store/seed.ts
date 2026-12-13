@@ -135,13 +135,15 @@ export function seed(): State {
 
 const LISTS = ["habits", "personal", "office", "spend", "goals", "journal", "events", "watch", "notes", "learn", "proj", "alarms", "dates", "bills", "shop", "subs", "docs", "trips", "meds", "weight"] as const;
 type Listed = Record<(typeof LISTS)[number], { id: number }[]>;
+/** Sample items use ids from SAMPLE up to 2 × SAMPLE; each phone's own ids start at a billion or more, so they never look like samples. */
+const isSample = (id: number) => id >= SAMPLE && id < 2 * SAMPLE;
 
-export const hasSample = (s: State) => LISTS.some((k) => (s as unknown as Listed)[k].some((x) => x.id >= SAMPLE));
+export const hasSample = (s: State) => LISTS.some((k) => (s as unknown as Listed)[k].some((x) => isSample(x.id)));
 
 /** Drops every sample item and the water and sleep days the sample added. The user's own entries stay. */
 export function removeSample(s: State) {
-  const L = s as unknown as Listed, bills = new Set(s.bills.filter((b) => b.id >= SAMPLE).map((b) => b.id));
-  LISTS.forEach((k) => { L[k] = L[k].filter((x) => x.id < SAMPLE); });
+  const L = s as unknown as Listed, bills = new Set(s.bills.filter((b) => isSample(b.id)).map((b) => b.id));
+  LISTS.forEach((k) => { L[k] = L[k].filter((x) => !isSample(x.id)); });
   (["water", "sleep"] as const).forEach((h) => (s.sampleHealth?.[h] ?? []).forEach((d) => { delete s.health[h][d]; }));
   delete s.sampleHealth;
   s.spend = s.spend.filter((x) => !(x.bid && bills.has(x.bid))); // a payment made on a sample bill goes with the bill; payments on bills the user deleted stay

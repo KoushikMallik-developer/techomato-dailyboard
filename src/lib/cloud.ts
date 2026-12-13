@@ -1,11 +1,11 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getApp, getApps, initializeApp } from "firebase/app";
 import { Auth, GoogleAuthProvider, signInWithCredential, createUserWithEmailAndPassword, deleteUser, getAuth, getReactNativePersistence, initializeAuth, onAuthStateChanged, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, User } from "firebase/auth";
-import { deleteDoc, doc, getDoc, getFirestore, setDoc } from "firebase/firestore";
 import { Platform } from "react-native";
-import { removeAccount } from "./syncPlan";
+import { deleteServerData } from "./api";
+import { removeAccount, within } from "./syncPlan";
 
-/** Firebase web config. Expo only inlines the literal form process.env.EXPO_PUBLIC_X, so do not alias process.env. These keys are public identifiers, not secrets; access is controlled by the Firestore rules. Without them the app stays on-device only. */
+/** Firebase web config. Expo only inlines the literal form process.env.EXPO_PUBLIC_X, so do not alias process.env. These keys are public identifiers, not secrets: the DailyBoard server checks each sign-in token itself. Without them the app stays on-device only. */
 const config = { apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY, authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN, projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID, storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET, messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID, appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID };
 const webClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
 export const cloudOn = !!(config.apiKey && config.projectId && config.appId);
@@ -32,7 +32,7 @@ export const signUp = async (email: string, pw: string) => {
   return r;
 };
 export const resendVerification = async () => { const u = getAuthOnce().currentUser; if (u) await sendEmailVerification(u); };
-/** Re-reads the account from Firebase. Returns whether the email is verified now; the fresh token is what lets the Firestore rules see it. */
+/** Re-reads the account from Firebase. Returns whether the email is verified now; the fresh token is what tells the server so. */
 export async function checkVerified(): Promise<boolean> {
   const u = getAuthOnce().currentUser;
   if (!u) return false;
@@ -42,7 +42,19 @@ export async function checkVerified(): Promise<boolean> {
 }
 export const signIn = (email: string, pw: string) => signInWithEmailAndPassword(getAuthOnce(), email.trim(), pw);
 export const sendReset = (email: string) => sendPasswordResetEmail(getAuthOnce(), email.trim());
+/** The current sign-in token for the DailyBoard server, or null when signed out. refresh: get a new one even if the old one has not expired. */
+let closing = false; // set while the account is being deleted, so a sync cannot put data back on the server
+export async function getToken(refresh = false): Promise<string | null> {
+  const u = cloudOn && !closing ? getAuthOnce().currentUser : null;
+  return u ? u.getIdToken(refresh) : null;
+}
+
+let beforeOut: (() => Promise<void>) | null = null;
+/** Work to do while still signed in, just before signing out (the store stops pushes to this phone). */
+export const onSignOut = (f: (() => Promise<void>) | null) => { beforeOut = f; };
+
 export const logOut = async () => {
+  if (beforeOut) await within(beforeOut(), 5000).catch(() => {}); // offline: sign out anyway
   await signOut(getAuthOnce());
   if (Platform.OS !== "web") await import("@react-native-google-signin/google-signin").then((m) => m.GoogleSignin.signOut(), () => {}).catch(() => {}); // so the next sign-in offers the account chooser
 };
@@ -60,29 +72,13 @@ export async function signInGoogle(): Promise<boolean> {
   return true;
 }
 
-/** A whole backup is one text field: Firestore refuses arrays inside arrays, and one document is one write. Its limit is 1 MiB of bytes. */
-export const MAX_CLOUD = 300_000; // characters, not bytes: a rupee or euro sign is 3 bytes, so this stays under 1 MiB
-const ref = (uid: string) => doc(getFirestore(getApp()), "users", uid);
-
-export async function pullCloud(uid: string): Promise<{ json: string; ts: number } | null> {
-  const s = await getDoc(ref(uid));
-  const d = s.exists() ? s.data() : null;
-  return d && typeof d.json === "string" ? { json: d.json, ts: Number(d.ts) || 0 } : null;
-}
-
-let closing = false; // set while the account is being deleted, so a pending save cannot recreate the backup
-export async function pushCloud(uid: string, json: string, ts: number): Promise<void> {
-  if (closing) return;
-  await setDoc(ref(uid), { json, ts });
-}
-
-/** Deletes the backup, then the account. Firebase only allows it soon after a sign-in, so an old session is told to sign in again first. */
+/** Deletes everything on the DailyBoard server, then the login. Firebase only allows it soon after a sign-in, so an old session is told to sign in again first. */
 export async function deleteAccount(): Promise<void> {
   const u = getAuthOnce().currentUser;
   if (!u) return;
   if (Date.now() - Date.parse(u.metadata.lastSignInTime ?? "") > 5 * 60_000) throw { code: "auth/requires-recent-login" };
   closing = true;
-  try { await removeAccount(() => deleteDoc(ref(u.uid)), () => deleteUser(u), 15_000); } finally { closing = false; }
+  try { await removeAccount(() => deleteServerData((refresh) => u.getIdToken(refresh)), () => deleteUser(u), 15_000); } finally { closing = false; }
 }
 
 /** Turns a Firebase error code into something a person can act on. */
@@ -97,5 +93,6 @@ export function authMessage(e: unknown): string {
   if (code.includes("google/unavailable")) return "Google sign-in needs the installed app, not Expo Go.";
   if (code.includes("google/no-token") || code === "DEVELOPER_ERROR" || code.includes("account-exists")) return "Google sign-in is not set up correctly for this build, or that email already uses a password. Try email sign-in.";
   if (code.includes("network")) return "No connection. Try again when you are online.";
+  if (code.startsWith("http_") || code === "server_error") return "The DailyBoard server had a problem. Try again in a minute.";
   return "Something went wrong. Try again.";
 }
