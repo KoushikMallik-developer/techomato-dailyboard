@@ -42,3 +42,9 @@ yarn-error.*
 
 # local Firebase config
 .env
+
+# Firebase Android config and server keys
+google-services.json
+GoogleService-Info.plist
+*-firebase-adminsdk-*.json
+service-account*.json

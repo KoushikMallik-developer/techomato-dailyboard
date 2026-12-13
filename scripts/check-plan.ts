@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { dateKey, todayKey } from "../src/lib/date";
 import { billState, budgetRows, money, rollAlarms } from "../src/lib/logic";
 import { perMonth, perYear, rollSubs } from "../src/lib/subs";
-import { plan } from "../src/lib/plan";
+import { plan, serverPlan } from "../src/lib/plan";
 import { review } from "../src/lib/review";
 import { load } from "../src/store/load";
 import { addSample, hasSample, removeSample, seed as blank } from "../src/store/seed";
@@ -209,4 +209,13 @@ assert.equal(money(usd, 4.99), "$4.99"); assert.equal(money(usd, 5), "$5"); asse
 const wrong = JSON.parse(JSON.stringify(blank())) as Record<string, unknown>; wrong.events = null; wrong.snz = {}; wrong.nid = "x";
 const fixed = load(JSON.stringify(wrong));
 assert.ok(Array.isArray(fixed.events) && Array.isArray(fixed.snz) && typeof fixed.nid === "number", "wrong types in a backup are replaced");
+// reminders the phone has no room for go to the server, and none of them twice
+const many = blank();
+for (let i = 1; i <= 100; i++) many.notes.push({ id: 5000 + i, t: "Note " + i, body: "", items: [], lab: "", pin: 0, st: "on", rem: dateKey(new Date(+now + i * 864e5)), m: 0, tr: 0 });
+const here = plan(many, now).once, there = serverPlan(many, now), key = (o: { at: Date; title: string }) => +o.at + o.title;
+assert.ok(here.length <= 60, "the phone keeps at most 60");
+assert.equal(here.length + there.length, 100, "every note reminder is on the phone or on the server");
+assert.ok(!there.some((o) => here.some((h) => key(h) === key(o))), "no reminder is on both");
+assert.ok(there.every((o) => +o.at > +here[here.length - 1].at), "the server takes the later ones");
+assert.equal(serverPlan(blank(), now).length, 0, "nothing extra for a small board");
 console.log("plan checks passed");

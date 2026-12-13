@@ -74,12 +74,13 @@ export default function Settings() {
               <T>{account.email ?? "Signed in"}</T>
               {account.sync ? <Note>{account.sync}</Note> : null}
               {amsg ? <Note tone="bad">{amsg}</Note> : null}
-              <Note>Your data is stored on this phone and backed up to your account while you are signed in.</Note>
+              <Note>Your data is stored on this phone and kept in step with your account on every device where you sign in.</Note>
               <Btn ghost label={busy ? "Please wait" : "Sign out"} onPress={() => auth(logOut)} />
               <Btn ghost={!sureDel} danger={sureDel} label={sureDel ? "Confirm: delete my account for good" : "Delete account"} onPress={() => { if (!sureDel) { setSureDel(true); return; } setSureDel(false); auth(() => deleteAccount().then(() => reset(true))); }} />
             </>
           ) : <Note>Your data is stored on this phone. Sign in is off because this build has no Firebase keys; add them to .env and restart.</Note>}
           <View className="h-px bg-line" />
+          {cloudOn && account.signedIn ? <Note>Erasing also removes the data from your other devices. A copy stays on this phone.</Note> : null}
           <Btn ghost={!sure} danger={sure} label={sure ? "Confirm: erase all my data" : "Erase all data"} onPress={() => { if (!sure) { setSure(true); return; } reset(); setSure(false); }} />
         </View>
       </Card>
