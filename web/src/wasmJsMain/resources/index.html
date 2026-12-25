@@ -10,6 +10,12 @@
         /* shown while the app downloads; the app removes it once it has drawn */
         #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; color: #A3A6AF; font: 15px system-ui, sans-serif; }
     </style>
+    <script>
+        // Kotlin/Wasm needs WebAssembly GC (Safari 18.2, Chrome 119, Firefox 120). Without it the app can never start: say so instead of "Loading" for ever.
+        if (!(window.WebAssembly && WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 95, 1, 120, 0])))) {
+            addEventListener('DOMContentLoaded', () => { document.querySelector('#boot span').textContent = 'This browser is too old to run DailyBoard. Update it, or use the Android app.'; });
+        }
+    </script>
     <script src="dailyboard.js" defer></script>
 </head>
 <body>

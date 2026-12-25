@@ -25,6 +25,7 @@ private fun syncError(e: Throwable): String = when {
     e !is ApiError -> "Could not sync. Your data is safe on this device; it will try again."
     e.status == 401 -> "Could not confirm your sign-in. Sign out and sign in again to sync."
     e.status == 429 -> "Syncing paused for a minute. Your data is safe on this device."
+    e.code == "too_many_items" -> "Your account has reached its item limit. New items stay on this device only; changes to older items still sync."
     else -> "Could not sync (${e.code}). Your data is safe on this device; it will try again."
 }
 
@@ -34,6 +35,7 @@ class AppStore(
     private val scope: CoroutineScope,
     apiKey: String = Config.FIREBASE_API_KEY,
     apiUrl: String = Config.API_URL,
+    siteUrl: String = Config.SITE_URL,
     private val io: CoroutineDispatcher = Dispatchers.Default,
 ) {
     val picker = platform.picker
@@ -44,6 +46,18 @@ class AppStore(
     val auth = Auth(platform, apiKey)
     private val api = Api(platform, apiUrl)
     val google = platform.google.takeIf { Config.GOOGLE_WEB_CLIENT_ID.isNotBlank() }
+
+    private val site = siteUrl.trimEnd('/')
+    /** Only the Android app looks for updates, and only when the build knows the web address that serves them. */
+    val updatesOn = platform.version > 0 && site.isNotEmpty()
+    /** The page on the web app where the newest Android build is downloaded. */
+    val downloadUrl = "$site/download/"
+    /** A newer Android build, once a check has found one and the person has not put it off. */
+    var newBuild by mutableStateOf<Update?>(null)
+        private set
+    /** What the Settings button found last. */
+    var updateStatus by mutableStateOf("")
+        private set
 
     /** Null until local storage has been read. */
     var state by mutableStateOf<State?>(null, neverEqualPolicy())
@@ -79,9 +93,10 @@ class AppStore(
             }
             auth.onChange = ::onUser
             onUser()
+            checkUpdate()
             platform.watchForeground { on ->
                 foreground = on
-                if (on) { update {}; remind(force = true); kick(0) } // a new day while away, or a permission changed: roll repeats forward, plan again, fetch
+                if (on) { update {}; remind(force = true); kick(0); checkUpdate() } // a new day while away, or a permission changed: roll repeats forward, plan again, fetch
                 else { beforeLeave.toList().forEach { it() }; saveNow() } // not after the 300 ms delay: the app may be stopped
             }
             var day = todayKey()
@@ -93,6 +108,27 @@ class AppStore(
             }
         }
     }
+
+    /** Asks the web site for the newest Android build. Automatic checks run at most every 12 hours and stay quiet when they fail; [manual] always asks and says what it found. */
+    fun checkUpdate(manual: Boolean = false) {
+        val e = engine ?: return
+        if (!updatesOn || !manual && nowMillis() - (e.get("updchk")?.toLongOrNull() ?: 0) < 12 * 3_600_000) return
+        scope.launch {
+            if (manual) updateStatus = "Checking…"
+            val reply = runCatching { platform.http("GET", downloadUrl + "latest.json", emptyMap(), null) }.getOrNull()
+            val found = reply?.takeIf { it.status in 200..299 }?.let { runCatching { newerBuild(it.body, platform.version) } }
+            if (found == null || found.isFailure) {
+                if (manual) updateStatus = "Could not check for updates. Try again later."
+                return@launch
+            }
+            e.setKv(mapOf("updchk" to nowMillis().toString()))
+            newBuild = found.getOrNull()
+            if (manual) updateStatus = if (newBuild == null) "You have the latest version." else ""
+        }
+    }
+
+    /** "Later": the card goes away. The next automatic check, at least 12 hours on, or the Settings button shows it again. */
+    fun laterUpdate() { newBuild = null }
 
     /** Runs fn on a copy of the newest board, so callers can read an id it made right after the call. */
     fun update(fn: State.() -> Unit) {

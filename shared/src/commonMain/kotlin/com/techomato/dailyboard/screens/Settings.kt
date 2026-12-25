@@ -121,6 +121,7 @@ fun SettingsPage() = Screen {
         Note("Alarms, event alerts and yearly dates have their own switches. Reminders go out at 09:00; the phone must allow notifications.")
     }
 
+    UpdateCard()
     AccountCard()
 }
 

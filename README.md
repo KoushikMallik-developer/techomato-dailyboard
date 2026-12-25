@@ -8,7 +8,7 @@ Built with Kotlin and Compose Multiplatform.
 
 ## Settings
 
-Copy `.env.example` to `.env` and fill in the Firebase API key and the server address (`DAILYBOARD_API_URL`, https). The same names work as environment variables on a build machine. They are public identifiers baked into the app, not secrets. Without a server address nothing syncs; without a Firebase key only debug builds open, with no sign-in.
+Copy `.env.example` to `.env` and fill in the Firebase API key, the server address (`DAILYBOARD_API_URL`, https) and the web app's address (`DAILYBOARD_SITE_URL`, https). The same names work as environment variables on a build machine. They are public identifiers baked into the app, not secrets. Without a server address nothing syncs; without a Firebase key only debug builds open, with no sign-in; without a web address the Android app does not look for updates.
 
 The server must include the `full=1` parameter on `GET /v1/sync`.
 
@@ -30,7 +30,9 @@ An update installs over the earlier app only if it is signed with the **same key
 1. The earlier app was built with EAS, which holds its key. Download it at expo.dev: project `techomato/techomato-dailyboard` (id `216f1ca2-a52e-49db-b9c9-c1140a18f411`) > Credentials > Android.
 2. Create `keystore.properties` in this folder (git-ignored): `storeFile`, `storePassword`, `keyAlias`, `keyPassword`.
 3. Check `versionCode` in `android/build.gradle.kts` is higher than any build you have shipped, and raise it for each release.
-4. `./gradlew :android:assembleRelease` (or `bundleRelease` for Play). Without `keystore.properties` the result is unsigned.
+4. `bash scripts/release.sh` builds the signed APK and the web app and puts the APK on the web app's download page (`/download/`). The Android app finds new versions there. For Play, `./gradlew :android:bundleRelease`. Without `keystore.properties` a release build is unsigned.
+
+The whole first launch (server, web, Android) is in [docs/release.md](docs/release.md).
 
 Google sign-in needs that key's SHA-1 registered in the Firebase console.
 
@@ -46,6 +48,6 @@ Google sign-in needs that key's SHA-1 registered in the Firebase console.
 ```
 shared/     the app: screens, widgets, data rules, sync engine (commonMain) and its tests (commonTest)
 android/    activity, SQLite storage, reminders, import of the earlier app's data
-web/        browser storage, import of the earlier web app's data
-docs/       design notes, brand, privacy policy
+web/        browser storage, import of the earlier web app's data, the download page (resources/download)
+docs/       design notes, brand, privacy policy, release guide
 ```

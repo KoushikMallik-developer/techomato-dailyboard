@@ -12,6 +12,8 @@ private class Device : Platform {
     var broken = false
     var pull = ""
     var keepLogin = false
+    var latest = """{"versionCode":101,"versionName":"1.0.1"}"""
+    override val version = 100
     val pushed = mutableListOf<String>()
     override val storage = object : Storage {
         val rows = LinkedHashMap<String, Row>()
@@ -25,6 +27,7 @@ private class Device : Platform {
         override fun wipe() { rows.clear(); kv.clear() }
     }
     override suspend fun http(method: String, url: String, headers: Map<String, String>, body: String?) = HttpResponse(if (keepLogin && "accounts:delete" in url) 500 else 200, when {
+        "latest.json" in url -> latest
         "signInWithPassword" in url -> """{"localId":"$who","email":"$who@b.c","idToken":"t","refreshToken":"r","expiresIn":"3600"}"""
         "/v1/sync" in url -> if (method == "GET") pull.ifEmpty { """{"changes":[],"cursor":1,"more":false}""" } else """{"applied":[${Regex(""""col":"([^"]+)","id":"([^"]+)"""").findAll(body!!).joinToString { """{"col":"${it.groupValues[1]}","id":"${it.groupValues[2]}","ver":1}""" }}],"conflicts":[]}"""
         else -> """{"users":[{"emailVerified":true}]}"""
@@ -37,6 +40,32 @@ private class Device : Platform {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppStoreTest {
+    @Test fun aNewerBuildIsOfferedAndCanBePutOff() = runTest {
+        val device = Device()
+        val store = AppStore(device, backgroundScope, apiKey = "key", apiUrl = "", siteUrl = "https://site.test/", io = UnconfinedTestDispatcher(testScheduler))
+        runCurrent()
+        assertEquals("1.0.1", store.newBuild?.name)
+        assertEquals("https://site.test/download/", store.downloadUrl)
+        store.laterUpdate(); assertNull(store.newBuild)
+        store.checkUpdate(); runCurrent()
+        assertNull(store.newBuild, "asked a moment ago: the automatic check waits")
+        store.checkUpdate(manual = true); runCurrent()
+        assertEquals("1.0.1", store.newBuild?.name, "the Settings button asks again")
+        device.latest = """{"versionCode":100,"versionName":"1.0.0"}"""
+        store.checkUpdate(manual = true); runCurrent()
+        assertNull(store.newBuild); assertEquals("You have the latest version.", store.updateStatus)
+        device.latest = "<html>not a version file</html>"
+        store.checkUpdate(manual = true); runCurrent()
+        assertEquals("Could not check for updates. Try again later.", store.updateStatus)
+    }
+
+    @Test fun withoutASiteAddressThereIsNoUpdateCheck() = runTest {
+        val store = AppStore(Device(), backgroundScope, apiKey = "key", apiUrl = "", siteUrl = "", io = UnconfinedTestDispatcher(testScheduler))
+        runCurrent()
+        store.checkUpdate(manual = true); runCurrent()
+        assertFalse(store.updatesOn); assertNull(store.newBuild); assertEquals("", store.updateStatus)
+    }
+
     @Test fun withSyncOffEachAccountKeepsItsOwnBoard() = runTest {
         val device = Device()
         val store = AppStore(device, backgroundScope, apiKey = "key", apiUrl = "", io = UnconfinedTestDispatcher(testScheduler))

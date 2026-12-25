@@ -11,6 +11,8 @@ interface Platform {
     val debug: Boolean get() = false
     /** The system asks for less motion. */
     val calm: Boolean get() = false
+    /** The installed app's build number. 0 where the app cannot be updated by download (the web): no update check. */
+    val version: Int get() = 0
 
     val storage: Storage
     suspend fun http(method: String, url: String, headers: Map<String, String>, body: String?): HttpResponse
