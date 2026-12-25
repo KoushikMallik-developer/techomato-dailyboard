@@ -76,6 +76,7 @@ fun HomePage() = Screen(wide = true) {
     val cols = LocalLayout.current.homeCols
     val shown = s.order.mapNotNull { k -> Widgets[k]?.takeIf { s.on[k] == true } }
     TopBar()
+    UpdateNotice()
     Hero()
     Agenda()
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {

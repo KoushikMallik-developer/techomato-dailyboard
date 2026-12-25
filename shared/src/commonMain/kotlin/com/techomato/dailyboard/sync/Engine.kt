@@ -230,7 +230,9 @@ class Engine private constructor(private val store: Storage) {
                 val dirty = rows.values.filter { it.dirty }
                 if (dirty.isEmpty()) break
                 var clashes = 0
-                for (chunk in dirty.chunked(500)) {
+                // Items the server already holds go in groups of their own, first: a full account refuses a whole group that holds new items, and edits must not wait behind them.
+                val (old, new) = dirty.partition { it.ver > 0 }
+                for (chunk in old.chunked(500) + new.chunked(500)) {
                     val sent = chunk.associate { it.k to Triple(it.rev, it.json, it.ver) }
                     val res = server.push(device, sent.map { (k, s) ->
                         val (col, id) = splitKey(k)
@@ -273,8 +275,10 @@ class Engine private constructor(private val store: Storage) {
             val removed = mutableListOf<String>()
             for (c in p.changes) { all?.add(recKey(c.col, c.id)); if (apply(c, touched, removed)) changed = true }
             since = p.cursor
-            kv["cursor"] = since.toString()
-            persist(touched, removed, mapOf("cursor" to since.toString()))
+            // A rebuild keeps the old position until its last page: stopped halfway, the next sync rebuilds again instead of skipping the sweep.
+            val save = if (all == null || !p.more) mapOf("cursor" to since.toString()) else emptyMap()
+            kv.putAll(save)
+            persist(touched, removed, save)
             if (!p.more) {
                 if (all != null) sweep(all).also { if (it) changed = true } // only after a complete list
                 break

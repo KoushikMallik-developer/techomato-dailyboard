@@ -5,7 +5,7 @@ DailyBoard is made by techomato. This page says what the app stores and how to d
 ## What the app stores
 - **On your phone:** everything you enter (habits, tasks, notes, events, bills, subscriptions, documents, medicines, trips, lists, projects, health and water logs) and your settings.
 - **Your account (Google Firebase Authentication):** your email address and sign-in.
-- **On the DailyBoard server (run by techomato):** a copy of the same data, so it stays the same on all your devices. Only your own signed-in account can read your data.
+- **On the DailyBoard server (run by techomato):** a copy of the same data, so it stays the same on all your devices, plus your email address and the time of your last sync. Only your own signed-in account can read your data.
 - **Sign in with Google:** if you choose it, Google tells us your email address. We do not get your password.
 
 ## What the app does not do
@@ -25,6 +25,6 @@ Reminders and alarms are scheduled on your phone from your own data. Signing out
 - If you cannot open the app, write to the address below and we will delete it for you.
 
 ## Contact
-[your contact email here]
+support@techomato.com
 
-Last updated: 2026-12-20
+Last updated: 2026-12-26

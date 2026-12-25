@@ -38,7 +38,7 @@ val genConfig = tasks.register("genConfig") {
     val env = rootProject.file(".env").takeIf { it.exists() }?.readLines().orEmpty()
         .filter { "=" in it && !it.startsWith("#") }
         .associate { it.substringBefore("=").trim() to it.substringAfter("=").trim().removeSurrounding("\"") }
-    val values = listOf("FIREBASE_API_KEY", "GOOGLE_WEB_CLIENT_ID", "API_URL", "PRIVACY_URL")
+    val values = listOf("FIREBASE_API_KEY", "GOOGLE_WEB_CLIENT_ID", "API_URL", "SITE_URL", "PRIVACY_URL")
         .associateWith { System.getenv("DAILYBOARD_$it") ?: env["DAILYBOARD_$it"] ?: "" }
     val out = layout.buildDirectory.dir("generated/config")
     inputs.property("values", values)

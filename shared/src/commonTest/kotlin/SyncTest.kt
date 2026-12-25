@@ -8,9 +8,12 @@ private class FakeServer : Server {
     var ver = 0L
     var purged = 0L
     var pulls = 0
+    var failOn = 0 // the pull with this number fails, as when the signal drops
+    var cap = Int.MAX_VALUE // items the account may hold
     val recs = LinkedHashMap<String, Remote>()
     override suspend fun pull(since: Long, limit: Int, full: Boolean): Page {
         pulls++
+        if (pulls == failOn) error("no signal")
         var from = since
         var reset = false
         if (from > 0 && !full && from < purged) { reset = true; from = 0 }
@@ -19,6 +22,7 @@ private class FakeServer : Server {
         return Page(page, page.lastOrNull()?.ver ?: from, all.size > limit, reset)
     }
     override suspend fun push(device: String, changes: List<Change>): PushResult {
+        if (recs.size + changes.count { recs[it.col + "/" + it.id] == null } > cap) error("limit") // like the server: a group with new items past the cap is refused whole
         val applied = mutableListOf<Applied>()
         val conflicts = mutableListOf<Remote>()
         for (c in changes) {
@@ -228,5 +232,37 @@ class SyncTest {
         b.sync()
         assertEquals(699, b.state.notes.size)
         assertEquals(2, srv.pulls)
+    }
+
+    /** A phone away past the clean-up that loses signal between two pages of its rebuild must still learn what was deleted. */
+    @Test fun aRebuildThatStopsHalfwayStartsAgain() = runTest {
+        val srv = FakeServer()
+        val a = Phone("A", srv); a.signIn("u1")
+        a.edit { s -> repeat(700) { s.notes.add(note(it + 1L, "n$it")) } }
+        a.sync()
+        val b = Phone("B", srv); b.signIn("u1"); b.sync()
+        a.edit { s -> s.notes.removeAll { it.id == 700L } }
+        a.sync()
+        a.edit { s -> s.notes.forEach { it.t += "!" } } // every kept note now sits above the delete in version order, so page 1 reaches past the clean-up point
+        a.sync(); srv.purge()
+        srv.pulls = 0; srv.failOn = 2
+        assertTrue(runCatching { b.sync() }.isFailure)
+        srv.failOn = 0
+        b.sync()
+        assertEquals(699, b.state.notes.size)
+    }
+
+    /** At the item limit a new item is refused, but an edit made at the same time must still reach the server. */
+    @Test fun aFullAccountStillTakesEdits() = runTest {
+        val srv = FakeServer()
+        val a = Phone("A", srv); a.signIn("u1")
+        a.edit { s -> s.notes.add(note(1, "a")) }
+        a.sync()
+        srv.cap = srv.recs.size
+        a.edit { s -> s.notes.add(note(2, "new")); s.notes.first { it.id == 1L }.t = "a2" }
+        assertTrue(runCatching { a.sync() }.isFailure)
+        assertTrue("a2" in srv.recs.getValue("notes/1").data.toString())
+        assertNull(srv.recs["notes/2"])
+        assertEquals(1, a.engine.pending()) // only the new note waits
     }
 }
