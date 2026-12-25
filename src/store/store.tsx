@@ -4,117 +4,145 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, u
 import { todayKey } from "../lib/date";
 import { rollSubs } from "../lib/subs";
 import { rollAlarms, rollEvents, taskOf } from "../lib/logic";
-import { checkVerified, cloudOn, MAX_CLOUD, pullCloud, pushCloud, watchUser } from "../lib/cloud";
-import { decide } from "../lib/syncPlan";
+import { ApiError, apiOn, server } from "../lib/api";
+import { checkVerified, cloudOn, getToken, onSignOut, watchUser } from "../lib/cloud";
+import { storage } from "../lib/db";
+import { forgetPush, newDeviceId, syncPush, watchPushToken } from "../lib/push";
+import { Engine } from "../lib/sync";
 import { load } from "./load";
 import { seed } from "./seed";
 import { State } from "./types";
 
-/** The short Firebase error code for the status line, e.g. permission-denied when the rules are missing. */
-const why = (e: unknown) => String((e as { code?: string })?.code ?? "error").replace("firestore/", "");
+/** Where the app kept everything before it moved to per-item storage. Read once, then left as it is as a safety copy. */
+const OLD = "techomato-lifeboard:v2";
+const legacy = async () => {
+  const raw = await AsyncStorage.getItem(OLD);
+  if (raw) try { load(raw); } catch { await AsyncStorage.setItem(OLD + ":corrupt", raw).catch(() => {}); } // keep what could not be read
+  return raw;
+};
 
-/** Bump when State changes in a way that needs a reset. Old data is dropped, not migrated, while the app is a prototype. */
-const KEY = "techomato-lifeboard:v2", TS = KEY + ":ts", OWNER = KEY + ":uid"; // OWNER: who the data on this phone belongs to; TS: when this device last changed the data, so the newer side wins when syncing
+/** A line for the account card when syncing failed. Your data is always safe on the phone. */
+function syncError(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.status === 0) return "Offline. Your changes are saved on this phone and will sync when you are back online.";
+    if (e.status === 401) return "Could not confirm your sign-in. Sign out and sign in again to sync.";
+    if (e.status === 429) return "Syncing paused for a minute. Your data is safe on this phone.";
+    return `Could not sync (${e.code}). Your data is safe on this phone; it will try again.`;
+  }
+  return "Could not sync. Your data is safe on this phone; it will try again.";
+}
 
 type Account = { email: string | null; signedIn: boolean; verified: boolean; known: boolean; sync: string; recheck: () => Promise<boolean> }; // known: the sign-in state has been read from the device
-type Ctx = { state: State; update: (fn: (s: State) => void) => void; reset: (forget?: boolean) => void; account: Account };
+type Ctx = { state: State; update: (fn: (s: State) => void) => void; reset: (forget?: boolean) => Promise<void>; account: Account };
 const StoreCtx = createContext<Ctx | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null), readFailed = useRef(false);
   const cur = useRef<State | null>(null); // the newest state: update() runs on it at once, so callers can read an id it made right after the call
+  const eng = useRef<Engine | null>(null), readFailed = useRef(false);
   const put = useCallback((s: State) => { cur.current = s; setState(s); }, []);
-  const edited = useRef(0), pushed = useRef(0), pulled = useRef(false); // last local edit, last time the cloud had that edit, whether this sign-in has been compared with the cloud yet
-  const [user, setUser] = useState<{ uid: string; email: string | null; verified: boolean } | null>(null), [sync, setSync] = useState(""), [tick, setTick] = useState(0), [known, setKnown] = useState(false);
-  const touch = useCallback(() => { edited.current = Date.now(); AsyncStorage.setItem(TS, String(edited.current)).catch(() => {}); }, []);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null), syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [user, setUser] = useState<{ uid: string; email: string | null; verified: boolean } | null>(null), [sync, setSync] = useState(""), [known, setKnown] = useState(false);
+  const userRef = useRef(user);
+  useEffect(() => { userRef.current = user; }, [user]); // before the sign-in effect below, which reads it
+  const attached = useRef(""), syncing = useRef(false), again = useRef(false);
 
+  // The board lives in local storage (SQLite on phones) as separate items. It loads before anything shows.
   useEffect(() => {
-    Promise.all([AsyncStorage.getItem(TS), AsyncStorage.getItem(KEY)]).then(([t, raw]) => {
-      // no TS yet: data from before sync existed counts as edited now so it is uploaded; a new phone starts at 0 ("never edited") and uploads nothing
-      edited.current = t !== null ? Number(t) || 0 : raw ? Date.now() : 0;
-      if (t === null) AsyncStorage.setItem(TS, String(edited.current)).catch(() => {});
-      try { put(load(raw)); } catch {
-        if (raw) AsyncStorage.setItem(KEY + ":corrupt", raw).catch(() => {}); // keep what could not be read instead of overwriting it
-        put(seed());
+    Engine.open(storage, legacy).then(async ({ engine, state: s }) => {
+      if (!engine.get("ownerChecked")) { // whose account the old save belonged to, so it never moves into someone else's
+        const o = await AsyncStorage.getItem(OLD + ":uid").catch(() => null);
+        engine.setKv({ ownerChecked: "1", ...(o && !engine.get("owner") ? { owner: o } : {}) });
       }
+      if (!engine.get("device")) engine.setKv({ device: newDeviceId() });
+      eng.current = engine; put(s);
     }, () => { readFailed.current = true; put(seed()); }); // a failed read must not be saved over the real data
   }, [put]);
 
+  const saveNow = useCallback(() => { if (eng.current && cur.current && !readFailed.current) eng.current.save(cur.current); }, []);
+
+  /** Sends changes to the server and takes in other phones' changes. One run at a time; a call during a run queues one more. */
+  const runSync = useCallback(async () => {
+    const e = eng.current, u = userRef.current;
+    if (!e || !apiOn || !u?.verified || attached.current !== u.uid || readFailed.current) return;
+    if (syncing.current) { again.current = true; return; }
+    syncing.current = true;
+    const device = e.get("device")!;
+    try {
+      do {
+        again.current = false;
+        saveNow();
+        if (await e.sync(server(getToken), device) && cur.current) put(e.absorb(cur.current));
+      } while (again.current);
+      setSync(e.pending() ? "Saving." : "Synced.");
+      if (cur.current) syncPush(getToken, device, cur.current).catch(() => {}); // reminders the phone cannot hold itself
+    } catch (err) { setSync(syncError(err)); } finally { syncing.current = false; }
+  }, [put, saveNow]);
+  const kick = useCallback((ms: number) => { if (syncTimer.current) clearTimeout(syncTimer.current); syncTimer.current = setTimeout(() => { runSync(); }, ms); }, [runSync]);
+
+  // Each change is written to the phone 300 ms after the last edit, and sent to the server 2 s after that.
   useEffect(() => {
     if (!state || readFailed.current) return;
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => { AsyncStorage.setItem(KEY, JSON.stringify(state)).catch(() => {}); }, 300);
-  }, [state]);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => { saveNow(); if (eng.current?.pending()) kick(2000); }, 300);
+  }, [state, saveNow, kick]);
 
   const update = useCallback((fn: (s: State) => void) => {
     const prev = cur.current;
     if (!prev) return;
     const next = JSON.parse(JSON.stringify(prev)) as State; // small data, so a plain deep copy is enough
     fn(next);
-    if (JSON.stringify(next) !== JSON.stringify(prev)) touch(); // only a real change counts as an edit, not the redraw on return to the app
     rollEvents(next);
     rollSubs(next);
     rollAlarms(next);
     next.events = next.events.filter((e) => !e.tid || taskOf(next, e)); // a deleted task takes its calendar event with it
     put(next);
-  }, [put, touch]);
+  }, [put]);
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (st) => {
-      if (st === "active") update(() => {}); // new day while away: redraw and roll repeats forward
-      else setTimeout(() => { if (cur.current && !readFailed.current) AsyncStorage.setItem(KEY, JSON.stringify(cur.current)).catch(() => {}); }, 0); // do not wait for the 300 ms delay; one tick later, so a note flushed by this same event is included
+      if (st === "active") { update(() => {}); kick(0); } // new day while away: redraw and roll repeats forward; then fetch other phones' changes
+      else setTimeout(saveNow, 0); // do not wait for the 300 ms delay; one tick later, so a note flushed by this same event is included
     });
     let day = todayKey();
     const id = setInterval(() => { if (todayKey() !== day) { day = todayKey(); update(() => {}); } }, 30000); // midnight while the app is open
-    return () => { sub.remove(); clearInterval(id); };
-  }, [update]);
-  const keepCopy = () => { if (cur.current && !readFailed.current) AsyncStorage.setItem(KEY + ":before", JSON.stringify(cur.current)).catch(() => {}); }; // restore and erase leave a way back
-  const reset = useCallback((forget?: boolean) => { // forget: the account was deleted, so no safety copy may stay on the phone
-    if (forget) AsyncStorage.multiRemove([KEY + ":before", KEY + ":corrupt"]).catch(() => {}); else keepCopy();
-    touch(); put(seed());
-  }, [put, touch]);
+    const pull = setInterval(() => { if (AppState.currentState === "active") runSync(); }, 60000); // other phones' changes while the app stays open
+    return () => { sub.remove(); clearInterval(id); clearInterval(pull); };
+  }, [update, kick, saveNow, runSync]);
 
-  // Cloud sync: the device stays the working copy; the signed-in user's data is saved to Firestore a few seconds after each change.
-  useEffect(() => watchUser((u) => { pulled.current = false; setKnown(true); setUser(u ? { uid: u.uid, email: u.email, verified: u.emailVerified } : null); setSync(""); }), []);
+  /** Empties the board. forget: the account was deleted, so nothing of it may stay on the phone. Otherwise the old board is kept as a safety copy, and the
+   * deletions reach the account's other phones on the next sync. */
+  const reset = useCallback(async (forget?: boolean) => {
+    const e = eng.current, fresh = seed();
+    fresh.nid = Math.max(fresh.nid, cur.current?.nid ?? 0, Number(e?.get("idbase")) || 0);
+    if (forget) {
+      attached.current = "";
+      await e?.wipe();
+      await AsyncStorage.multiRemove([OLD, OLD + ":uid", OLD + ":ts", OLD + ":before", OLD + ":corrupt"]).catch(() => {});
+      eng.current?.setKv({ ownerChecked: "1", device: newDeviceId() });
+    } else if (e && cur.current && !readFailed.current) e.setKv({ before: JSON.stringify(cur.current) });
+    put(fresh);
+  }, [put]);
+
+  // Sign-in: Firebase. The local board is tied to the account the first time, then kept in step with the server.
+  useEffect(() => watchUser((u) => { setKnown(true); setUser(u ? { uid: u.uid, email: u.email, verified: u.emailVerified } : null); setSync(""); }), []);
+  useEffect(() => { onSignOut(async () => { attached.current = ""; const d = eng.current?.get("device"); if (d) await forgetPush(getToken, d); }); return () => onSignOut(null); }, []);
   const ready = !!state;
   const recheck = useCallback(async () => { const ok = await checkVerified(); if (ok) setUser((u) => (u ? { ...u, verified: true } : u)); return ok; }, []);
   useEffect(() => {
-    if (!user?.verified || !ready) return; // the rules only let a verified email write
-    let dead = false;
-    pulled.current = false;
-    (async () => {
-      const owner = await AsyncStorage.getItem(OWNER);
-      if (dead) return;
-      if (owner && owner !== user.uid) { // someone else's data is on this phone: keep a copy, start empty
-        if (cur.current) await AsyncStorage.setItem(KEY + ":before", JSON.stringify(cur.current)).catch(() => {});
-        edited.current = pushed.current = 0; AsyncStorage.setItem(TS, "0").catch(() => {});
-        put(seed());
-      }
-      AsyncStorage.setItem(OWNER, user.uid).catch(() => {});
-      const c = await pullCloud(user.uid);
-      if (dead) return;
-      const go = decide(c ? c.ts : null, edited.current);
-      if (go === "load" && c) { // the cloud copy is newer: take it, keeping the local one so nothing is lost
-        const n = load(c.json), hadEdits = edited.current > 0;
-        if (cur.current) AsyncStorage.setItem(KEY + ":before", JSON.stringify(cur.current)).catch(() => {});
-        edited.current = pushed.current = c.ts; AsyncStorage.setItem(TS, String(c.ts)).catch(() => {});
-        put(n); setSync(hadEdits ? "Loaded newer data from another device. Your earlier copy is kept on this phone." : "Loaded your data from the cloud.");
-      } else { setSync(go === "push" ? "Syncing." : "Up to date."); pushed.current = go === "push" ? 0 : edited.current; }
-      pulled.current = true; setTick((t) => t + 1);
-    })().catch((e) => { if (!dead) setSync(`Could not reach the cloud (${why(e)}). Your data is safe on this device.`); });
-    return () => { dead = true; };
-  }, [user, ready, put, touch]);
-  useEffect(() => {
-    if (!user?.verified || !ready || !state || !pulled.current || edited.current <= pushed.current) return;
-    const ts = edited.current, id = setTimeout(() => {
-      const json = JSON.stringify(state);
-      if (json.length > MAX_CLOUD) { setSync("Your data is too big to sync (over 300 KB). It is still saved on this device."); return; }
-      setSync("Saving."); // "Synced." only after the server confirms; offline, a write stays pending
-      pushCloud(user.uid, json, ts).then(() => { pushed.current = ts; setSync("Synced."); }, (e) => setSync(`Could not sync (${why(e)}). It will retry on your next change.`));
-    }, 4000);
-    return () => clearTimeout(id);
-  }, [state, user, ready, tick]);
+    const e = eng.current;
+    if (!user?.verified || !ready || !e || readFailed.current) return; // the server only accepts a confirmed email
+    if (!apiOn) { setSync("Sync is off in this build (no server address). Your data is saved on this phone."); return; }
+    saveNow();
+    const fresh = cur.current ? e.attach(user.uid, cur.current) : null;
+    if (fresh) { put(fresh); setSync("This phone had another account's data. It is kept aside on this phone, and your account's data is loading."); }
+    else setSync("Syncing.");
+    attached.current = user.uid;
+    runSync();
+    let stop = () => {};
+    watchPushToken(() => { runSync(); }).then((f) => { stop = f; }, () => {});
+    return () => stop();
+  }, [user, ready, put, saveNow, runSync]);
 
   if (!state) return null; // the splash screen stays up until storage has been read
   return <StoreCtx.Provider value={{ state, update, reset, account: { email: user?.email ?? null, signedIn: !!user, verified: !!user?.verified, known: known || !cloudOn, sync: cloudOn ? sync : "", recheck } }}>{children}</StoreCtx.Provider>;
