@@ -2,57 +2,50 @@
 
 # Techomato DailyBoard
 
-A customizable "real life dashboard" for Android, iOS and web. One home screen of widgets (habits, tasks, money, notes and more). Everything is stored on the device first (SQLite; localStorage on web), so the app works offline. Sign in (Firebase Authentication, free Spark plan) to sync with the DailyBoard server, [techomato-dailyboard-api](https://github.com/KoushikMallik-developer/techomato-dailyboard-api), and use the same board on every phone. Copy `.env.example` to `.env` and fill in your Firebase web app keys and the server address. Without the keys the app has no account and no server.
+A customizable "real life dashboard" for Android and the web. One home screen of widgets (habits, tasks, money, notes and more). Everything is stored on the device first (SQLite on Android, localStorage on web), so the app works offline. Sign in (Firebase Authentication) to sync with the DailyBoard server, [techomato-dailyboard-api](https://github.com/KoushikMallik-developer/techomato-dailyboard-api).
 
-## Sync and push
+Built with Kotlin and Compose Multiplatform.
 
-- Each list item, setting and list order is its own record. A change is saved on the phone at once and sent to the server 2 seconds later, and the app pulls other phones' changes on sign-in, when it comes back to the front and every minute while open. Only changed items travel.
-- When two phones change the same item, the fields each changed are both kept; if both changed the same field, the phone that saves last wins. An item edited on one phone and deleted on another comes back. See `src/lib/sync.ts` and `src/lib/records.ts`.
-- Each phone hands out new ids from its own random block, so new items never clash.
-- Alarms and reminders are still scheduled on the phone. The phone holds at most 60 one-time reminders, so it sends the rest (up to 120 days ahead) to the server, which delivers them as push notifications: Firebase Cloud Messaging on Android, Expo's push service on iPhone.
+## Settings
 
-### Setup for sync
+Copy `.env.example` to `.env` and fill in the Firebase API key and the server address (`DAILYBOARD_API_URL`, https). The same names work as environment variables on a build machine. They are public identifiers baked into the app, not secrets. Without a server address nothing syncs; without a Firebase key only debug builds open, with no sign-in.
 
-1. Deploy the server (see its README) and set `EXPO_PUBLIC_API_URL` to its address, for example `https://dailyboard-api.techomato.com`, in `.env` and in the EAS environment.
-2. Android push: in the Firebase console add an Android app with package `com.techomato.dailyboard`, download `google-services.json`, and upload it to EAS as a file environment variable named `GOOGLE_SERVICES_JSON` (`app.config.js` picks it up; for local builds put the file in the project folder, it is git-ignored).
-3. iPhone push: run `npx eas-cli@latest credentials` once for iOS and let it create the push notification key.
-4. Server push needs a new build (`eas build`). Remote push does not work in Expo Go.
+The server must include the `full=1` parameter on `GET /v1/sync`.
 
-Built with Expo (SDK 58), React Native, TypeScript and Expo Router.
+## Build and run
 
-## Run it
+Needs JDK 17 or newer (Android Studio's is fine) and the Android SDK (`local.properties`: `sdk.dir=...`).
 
 ```bash
-npm install
-npm start          # then press a for Android, i for iOS (macOS), w for web, or scan the QR code with Expo Go
+./gradlew :shared:jvmTest                        # tests
+./gradlew :android:assembleDebug              # debug APK
+./gradlew :web:wasmJsBrowserDevelopmentRun    # web, on localhost
+./gradlew :web:wasmJsBrowserDistribution      # web files to host: web/build/dist/wasmJs/productionExecutable
 ```
 
-```bash
-npm run typecheck  # tsc --noEmit
-npm test           # plan, repeat, calendar and sync checks (plain asserts, run with tsx)
-npm run doctor     # expo-doctor
-```
+## Release (Android)
 
-iOS builds do not need a Mac: use EAS (`npx eas-cli@latest build --platform ios`). Android: `npx eas-cli@latest build --platform android --profile preview` gives an APK. Bundle ids are `com.techomato.dailyboard` on both platforms.
+An update installs over the earlier app only if it is signed with the **same key** and has a higher `versionCode`.
+
+1. The earlier app was built with EAS, which holds its key. Download it at expo.dev: project `techomato/techomato-dailyboard` (id `216f1ca2-a52e-49db-b9c9-c1140a18f411`) > Credentials > Android.
+2. Create `keystore.properties` in this folder (git-ignored): `storeFile`, `storePassword`, `keyAlias`, `keyPassword`.
+3. Check `versionCode` in `android/build.gradle.kts` is higher than any build you have shipped, and raise it for each release.
+4. `./gradlew :android:assembleRelease` (or `bundleRelease` for Play). Without `keystore.properties` the result is unsigned.
+
+Google sign-in needs that key's SHA-1 registered in the Firebase console.
+
+## Sync
+
+- Each list item, setting and list order is its own record. A change is saved on the device at once and sent 2 seconds later; other devices' changes are pulled on sign-in, when the app comes back to the front and every minute while open.
+- When two devices change the same item, the fields each changed are both kept; if both changed the same field, the one that saves last wins. An item edited on one device and deleted on another comes back.
+- Each device (and each browser tab) hands out new ids from its own random block.
+- Reminders and alarms are scheduled on the phone; there are no push notifications from the server.
 
 ## Layout
 
 ```
-src/app/            Routes (Expo Router). (tabs)/ = Home, Widgets, Insights, Settings. w/[key].tsx renders any widget page. search.tsx = global search.
-src/widgets/        One file per widget + registry.tsx (the list of all widgets)
-src/store/          State shape (types.ts), sample data (seed.ts), the store and sync loop (store.tsx), screen state (ui.tsx)
-src/theme/          Palettes (from the HTML preview), design tokens, ThemeProvider
-src/components/     Shared UI (ui.tsx), form sheet engine (Sheet.tsx), charts, alarm ringing (AlarmEngine.tsx)
-src/lib/            date.ts, logic.ts (all pure rules: streaks, bills, links, search, score), notify.ts (local notifications),
-                    records.ts + sync.ts (sync engine), db.ts (SQLite), api.ts (server calls), push.ts (server push), cloud.ts (sign-in)
-reference/          life-dashboard-preview.html: the approved HTML design to port from
-docs/design.md     Architecture, data model and the widget porting plan
+shared/     the app: screens, widgets, data rules, sync engine (commonMain) and its tests (commonTest)
+android/    activity, SQLite storage, reminders, import of the earlier app's data
+web/        browser storage, import of the earlier web app's data
+docs/       design notes, brand, privacy policy
 ```
-
-## Status
-
-All 17 widgets, Home (life score, Today's agenda), Insights, global search, Settings (profile, currency, palettes, theme, widget order, backup and restore) and the cross-widget links from the HTML preview are ported. Alarms and event alerts ring in the app and are scheduled as local notifications on Android and iOS.
-
-Known differences from the preview: dates and times use the system picker on phones (typed as YYYY-MM-DD and HH:MM on web, with Today / Tomorrow shortcuts). Alarms and event alerts use two custom tones (assets/sounds): an alarm ring for alarms and medicine doses, a short chime for everything else.
-
-Not yet tested on a device or simulator (only the web build was clicked through). `tsc`, `expo lint`, `expo-doctor` and `expo export` for Android, iOS and web pass. `npm test` runs the assert-based checks in scripts/.

@@ -1,6 +1,6 @@
 # DailyBoard brand
 
-**Mark:** four rounded tiles in a masonry layout (a board of widgets). Source: `assets/brand/logo.svg`; in-app: `src/components/Logo.tsx`. Regenerate raster icons with `python scripts/make-icons.py`.
+**Mark:** four rounded tiles in a masonry layout (a board of widgets). Source: `assets/brand/logo.svg`; in-app: `shared/.../ui/AuthShell.kt`. Regenerate raster icons with `python scripts/make-icons.py`.
 
 | Token | Value | Use |
 |-------|-------|-----|
@@ -18,7 +18,7 @@
 
 ## In-app palettes
 
-Set in `src/theme/palettes.ts` (22 tokens each, light and dark). Components use semantic classes (`bg-card`, `text-muted`, `border-line`, ...), never raw hex. Text/background pairs were checked for 4.5:1 contrast.
+Set in `shared/.../theme/Palettes.kt` (light and dark). Components use the named colours (`card`, `muted`, `line`, ...), never raw hex. Text/background pairs were checked for 4.5:1 contrast.
 
 | Palette | id | brand | brandDeep (light) | panel (light) |
 |---|---|---|---|---|
@@ -32,4 +32,4 @@ Notes: the `orange` id is the DailyBoard red-orange (kept so saved settings stil
 
 ## Scales
 
-Font sizes `xs 12 / md 13 / base 15 / lg 17 / xl 20 / 2xl 26 / 3xl 32 / display 56` (`sm` is an alias of `xs`). Radius `xs 6 / sm 8 / md 12 / lg 16 / sheet 20`. Touch target `hit` 44px. Spacing uses Tailwind steps 1, 2, 3, 4, 6.
+Font sizes `xs 12 / md 13 / base 15 / lg 17 / xl 20 / 2xl 26 / 3xl 32 / display 56` (`sm` is an alias of `xs`). Radius `xs 6 / sm 8 / md 12 / lg 16 / sheet 20`. Touch target `hit` 44px. Spacing steps: 4, 8, 12, 16, 24 dp.
