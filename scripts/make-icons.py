@@ -1,6 +1,7 @@
-"""Draws the DailyBoard mark and writes every app icon in assets/. Run: python scripts/make-icons.py
+"""Draws the DailyBoard mark and writes every app icon, in assets/ and in the apps. Run: python scripts/make-icons.py
+The Android splash (android/src/main/res/drawable/ic_splash.xml) is a hand-kept vector of the same tiles.
 The mark is a masonry "board" of four rounded tiles. Geometry is in 24-unit glyph space and matches
-src/components/Logo.tsx and assets/brand/logo.svg. Pillow only; shapes are drawn at 4x and scaled down for smooth edges."""
+shared/.../ui/AuthShell.kt and assets/brand/logo.svg. Pillow only; shapes are drawn at 4x and scaled down for smooth edges."""
 from PIL import Image, ImageDraw
 import os
 
@@ -24,10 +25,21 @@ def canvas(size, bg=None):
     return Image.new("RGBA", (size * SS, size * SS), bg or (0, 0, 0, 0))
 
 
+RES = "android/src/main/res/"
+# The copies the apps are built from, at their sizes.
+APPS = {
+    "icon.png": (RES + "mipmap-xxxhdpi/ic_launcher.png", 192),
+    "android-icon-foreground.png": (RES + "drawable-xxxhdpi/ic_launcher_foreground.png", 432),
+    "android-icon-background.png": (RES + "drawable-xxxhdpi/ic_launcher_background.png", 432),
+    "android-icon-monochrome.png": (RES + "drawable-xxxhdpi/ic_launcher_monochrome.png", 432),
+    "favicon.png": ("web/src/wasmJsMain/resources/favicon.png", 48),
+}
+
+
 def save(img, name, size):
-    path = os.path.join("assets", name)
-    img.resize((size, size), Image.LANCZOS).save(path)
-    print("wrote", path)
+    for path, px in [(os.path.join("assets", name), size)] + ([APPS[name]] if name in APPS else []):
+        img.resize((px, px), Image.LANCZOS).save(path)
+        print("wrote", path)
 
 
 # Launcher icon: full-bleed brand orange (stores apply their own mask). Glyph is 16 units of the 24-unit box = 66% of the width.
@@ -61,8 +73,7 @@ im = canvas(F)
 d = ImageDraw.Draw(im)
 d.rounded_rectangle([0, 0, F * SS - 1, F * SS - 1], radius=F * 0.2 * SS, fill=BRAND)
 glyph(im, F * SS, F / 24 * 1.2)
-im.resize((48, 48), Image.LANCZOS).save("assets/favicon.png")
-print("wrote assets/favicon.png")
+save(im, "favicon.png", 48)
 
 # Source SVG, for design tools and README use.
 os.makedirs("assets/brand", exist_ok=True)
